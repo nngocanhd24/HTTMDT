@@ -2116,7 +2116,7 @@
             if (trip.guideCompleted && !trip.customerCompleted) {
               ongoingNoticeHtml = `
           <div style="margin:6px 0; font-size:0.8rem; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:4px 10px; border-radius:6px; font-weight:600; display:inline-flex; align-items:center; gap:6px;">
-            <i data-lucide="clock" class="icon-xs"></i> Đang đi: Bạn đã xác nhận kết thúc (Đang chờ Khách du lịch xác nhận hoặc tự động tất toán sau 24h)
+            <i data-lucide="clock" class="icon-xs"></i> Đang đi: Bạn đã xác nhận kết thúc (Đang chờ Khách du lịch xác nhận hoặc tự động tất toán sau 1 ngày)
           </div>
         `;
             } else if (!trip.guideCompleted && trip.customerCompleted) {
@@ -2320,6 +2320,15 @@
         showToast(res.message, res.success ? 'success' : 'error');
         renderTripsTab();
         renderRevenueTab();
+
+        setTimeout(() => {
+          if (window.guidiaStore && window.guidiaStore.syncWithDatabase) {
+            window.guidiaStore.syncWithDatabase().then(() => {
+              renderTripsTab();
+              renderRevenueTab();
+            });
+          }
+        }, 350);
       }
 
 

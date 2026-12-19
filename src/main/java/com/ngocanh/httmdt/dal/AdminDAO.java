@@ -138,6 +138,8 @@ public class AdminDAO {
                    + "b.ghi_chu AS note, "
                    + "CASE WHEN b.khach_xac_nhan_ket_thuc_luc IS NOT NULL THEN 1 ELSE 0 END AS customer_confirmed, "
                    + "CASE WHEN b.hdv_xac_nhan_ket_thuc_luc IS NOT NULL THEN 1 ELSE 0 END AS guide_confirmed, "
+                   + "CONVERT(VARCHAR(19), b.khach_xac_nhan_ket_thuc_luc, 120) AS customer_confirmed_at, "
+                   + "CONVERT(VARCHAR(19), b.hdv_xac_nhan_ket_thuc_luc, 120) AS guide_confirmed_at, "
                    + "b.trang_thai AS status, b.ly_do_huy AS cancel_reason, "
                    + "CONVERT(VARCHAR(19), b.ngay_tao, 120) AS created_at, "
                    + "uC.ho_ten AS customer_name, uC.so_dien_thoai AS customer_phone, uC.email AS customer_email, "
@@ -197,8 +199,14 @@ public class AdminDAO {
                 map.put("escrowAmount", rs.getDouble("total_price"));
                 map.put("notes", rs.getString("note"));
                 map.put("note", rs.getString("note"));
-                map.put("customerConfirmed", rs.getInt("customer_confirmed") == 1);
-                map.put("guideConfirmed", rs.getInt("guide_confirmed") == 1);
+                boolean custConf = rs.getInt("customer_confirmed") == 1;
+                boolean guideConf = rs.getInt("guide_confirmed") == 1;
+                map.put("customerConfirmed", custConf);
+                map.put("guideConfirmed", guideConf);
+                map.put("customerCompleted", custConf);
+                map.put("guideCompleted", guideConf);
+                map.put("customerCompletedAt", rs.getString("customer_confirmed_at"));
+                map.put("guideCompletedAt", rs.getString("guide_confirmed_at"));
                 map.put("dbStatus", st);
 
                 boolean isDisputed = (st != null && (st.contains("KHIẾU_NẠI") || st.equalsIgnoreCase("DISPUTED")));
@@ -211,6 +219,9 @@ public class AdminDAO {
                     else if (u.contains("ĐÃ_HOÀN_THÀNH") || u.contains("COMPLETED")) uiStatus = "finished_paid";
                     else if (u.contains("ĐÃ_HỦY") || u.contains("BỊ_TỪ_CHỐI") || u.contains("CANCELLED") || u.contains("REJECTED")) uiStatus = "cancelled_refunded";
                     else if (isDisputed) uiStatus = "disputed";
+                }
+                if ("confirmed_upcoming".equals(uiStatus) && guideConf && !custConf) {
+                    uiStatus = "completed_pending_payout";
                 }
                 map.put("status", uiStatus);
                 map.put("paymentStatus", "finished_paid".equals(uiStatus) ? "paid_to_guide" : ("cancelled_refunded".equals(uiStatus) ? "refunded_to_customer" : "escrow_held"));
@@ -908,9 +919,9 @@ public class AdminDAO {
     public boolean confirmEndTrip(int bookingId, String role) {
         String sql = "";
         if ("customer".equalsIgnoreCase(role)) {
-            sql = "UPDATE [Đơn_Đặt_Lịch] SET khach_xac_nhan_ket_thuc_luc = SYSDATETIME(), ngay_cap_nhat = SYSDATETIME() WHERE ma_don = ?";
+            sql = "UPDATE [Đơn_Đặt_Lịch] SET khach_xac_nhan_ket_thuc_luc = ISNULL(khach_xac_nhan_ket_thuc_luc, SYSDATETIME()), ngay_cap_nhat = SYSDATETIME() WHERE ma_don = ?";
         } else {
-            sql = "UPDATE [Đơn_Đặt_Lịch] SET hdv_xac_nhan_ket_thuc_luc = SYSDATETIME(), ngay_cap_nhat = SYSDATETIME() WHERE ma_don = ?";
+            sql = "UPDATE [Đơn_Đặt_Lịch] SET hdv_xac_nhan_ket_thuc_luc = ISNULL(hdv_xac_nhan_ket_thuc_luc, SYSDATETIME()), ngay_cap_nhat = SYSDATETIME() WHERE ma_don = ?";
         }
         try (Connection conn = DBContext.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -918,8 +929,10 @@ public class AdminDAO {
                 ps.executeUpdate();
             }
 
-            // Kiểm tra xem cả hai bên đã xác nhận chưa
-            String checkSql = "SELECT khach_xac_nhan_ket_thuc_luc, hdv_xac_nhan_ket_thuc_luc, tong_tien, phi_san, tien_hdv_nhan, trang_thai FROM [Đơn_Đặt_Lịch] WHERE ma_don = ?";
+            // Kiểm tra xem cả hai bên đã xác nhận chưa (khách đã xác nhận thì bắt buộc phải đợi HDV xác nhận mới tất toán)
+            String checkSql = "SELECT d.khach_xac_nhan_ket_thuc_luc, d.hdv_xac_nhan_ket_thuc_luc, d.trang_thai, "
+                            + "CASE WHEN EXISTS (SELECT 1 FROM [Khiếu_Nại] k WHERE k.ma_don = d.ma_don AND k.trang_thai IN (N'CHỜ_XỬ_LÝ', N'CHỜ_BỔ_SUNG')) THEN 1 ELSE 0 END AS has_open_dispute "
+                            + "FROM [Đơn_Đặt_Lịch] d WHERE d.ma_don = ?";
             try (PreparedStatement psCheck = conn.prepareStatement(checkSql)) {
                 psCheck.setInt(1, bookingId);
                 try (ResultSet rs = psCheck.executeQuery()) {
@@ -927,28 +940,94 @@ public class AdminDAO {
                         boolean custConf = rs.getTimestamp("khach_xac_nhan_ket_thuc_luc") != null;
                         boolean guideConf = rs.getTimestamp("hdv_xac_nhan_ket_thuc_luc") != null;
                         String currentStatus = rs.getString("trang_thai");
+                        boolean hasOpenDispute = rs.getInt("has_open_dispute") == 1;
 
-                        if (custConf && guideConf && !"ĐÃ_HOÀN_THÀNH".equals(currentStatus)) {
-                            // Đặt hoan_thanh_luc lùi 2 ngày để han_tat_toan thỏa mãn trigger TR_GiaoDich_TatToan khi tất toán
-                            String compSql = "UPDATE [Đơn_Đặt_Lịch] SET trang_thai = N'ĐÃ_HOÀN_THÀNH', hoan_thanh_luc = DATEADD(DAY, -2, SYSDATETIME()), ngay_cap_nhat = SYSDATETIME() WHERE ma_don = ?";
-                            try (PreparedStatement psComp = conn.prepareStatement(compSql)) {
-                                psComp.setInt(1, bookingId);
-                                psComp.executeUpdate();
-                            }
-
-                            // Tạo giao dịch TẤT TOÁN và PHÍ SÀN
-                            try {
-                                String inSettle = "INSERT INTO [Giao_Dịch] (ma_don, loai_giao_dich, so_tien, cong_thanh_toan, ma_tham_chieu_cong, trang_thai, ghi_chu, ngay_tao) "
-                                                + "SELECT ma_don, N'TẤT_TOÁN', tien_hdv_nhan, N'CHUYỂN_KHOẢN', 'TXN-PAYOUT-' + CAST(ma_don AS VARCHAR), N'THÀNH_CÔNG', N'Tất toán cho HDV', SYSDATETIME() "
-                                                + "FROM [Đơn_Đặt_Lịch] WHERE ma_don = ?";
-                                try (PreparedStatement psSettle = conn.prepareStatement(inSettle)) {
-                                    psSettle.setInt(1, bookingId);
-                                    psSettle.executeUpdate();
-                                }
-                            } catch (Exception ignored) {}
+                        if (custConf && guideConf && !hasOpenDispute
+                                && !"ĐÃ_HOÀN_THÀNH".equals(currentStatus)
+                                && !"ĐANG_KHIẾU_NẠI".equals(currentStatus)) {
+                            settleBookingInternal(conn, bookingId, "Tất toán cho HDV", "TXN-PAYOUT-");
                         }
                         return true;
                     }
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return false;
+    }
+
+    /**
+     * Hoàn tất đơn và ghi nhận giao dịch tất toán (chỉ gọi khi đủ điều kiện tất toán và không có khiếu nại mở).
+     */
+    private void settleBookingInternal(Connection conn, int bookingId, String note, String refPrefix) throws Exception {
+        // Đặt hoan_thanh_luc lùi 2 ngày để han_tat_toan thỏa mãn trigger TR_GiaoDich_TatToan khi tất toán
+        String compSql = "UPDATE [Đơn_Đặt_Lịch] SET trang_thai = N'ĐÃ_HOÀN_THÀNH', hoan_thanh_luc = DATEADD(DAY, -2, SYSDATETIME()), ngay_cap_nhat = SYSDATETIME() WHERE ma_don = ?";
+        try (PreparedStatement psComp = conn.prepareStatement(compSql)) {
+            psComp.setInt(1, bookingId);
+            psComp.executeUpdate();
+        }
+
+        try {
+            String inSettle = "IF NOT EXISTS (SELECT 1 FROM [Giao_Dịch] WHERE ma_don = ? AND loai_giao_dich = N'TẤT_TOÁN') "
+                            + "INSERT INTO [Giao_Dịch] (ma_don, loai_giao_dich, so_tien, cong_thanh_toan, ma_tham_chieu_cong, trang_thai, ghi_chu, ngay_tao) "
+                            + "SELECT ma_don, N'TẤT_TOÁN', tien_hdv_nhan, N'CHUYỂN_KHOẢN', ? + CAST(ma_don AS VARCHAR), N'THÀNH_CÔNG', ?, SYSDATETIME() "
+                            + "FROM [Đơn_Đặt_Lịch] WHERE ma_don = ?";
+            try (PreparedStatement psSettle = conn.prepareStatement(inSettle)) {
+                psSettle.setInt(1, bookingId);
+                psSettle.setString(2, refPrefix);
+                psSettle.setString(3, note);
+                psSettle.setInt(4, bookingId);
+                psSettle.executeUpdate();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Nếu khách hàng không xác nhận, sau 1 ngày kể từ khi HDV xác nhận kết thúc (và không có khiếu nại mở) thì tự động tất toán.
+     */
+    public int autoSettleGuideConfirmedBookings() {
+        String selectSql = "SELECT d.ma_don FROM [Đơn_Đặt_Lịch] d "
+                         + "WHERE d.trang_thai = N'ĐÃ_XÁC_NHẬN' "
+                         + "AND d.hdv_xac_nhan_ket_thuc_luc IS NOT NULL "
+                         + "AND d.khach_xac_nhan_ket_thuc_luc IS NULL "
+                         + "AND DATEADD(DAY, 1, d.hdv_xac_nhan_ket_thuc_luc) <= SYSDATETIME() "
+                         + "AND NOT EXISTS (SELECT 1 FROM [Khiếu_Nại] k WHERE k.ma_don = d.ma_don AND k.trang_thai IN (N'CHỜ_XỬ_LÝ', N'CHỜ_BỔ_SUNG'))";
+        int count = 0;
+        try (Connection conn = DBContext.getConnection();
+             PreparedStatement ps = conn.prepareStatement(selectSql);
+             ResultSet rs = ps.executeQuery()) {
+            List<Integer> ids = new ArrayList<>();
+            while (rs.next()) {
+                ids.add(rs.getInt("ma_don"));
+            }
+            for (int bId : ids) {
+                settleBookingInternal(conn, bId, "Tự động tất toán cho HDV sau 1 ngày khách không xác nhận", "TXN-AUTO-PAYOUT-");
+                count++;
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return count;
+    }
+
+    /**
+     * Tất toán cho trường hợp HDV đã xác nhận kết thúc và khách hàng chưa xác nhận (phục vụ nút giả lập tua nhanh 24h).
+     */
+    public boolean autoSettleBookingIfGuideOnly(int bookingId) {
+        String checkSql = "SELECT d.ma_don FROM [Đơn_Đặt_Lịch] d "
+                        + "WHERE d.ma_don = ? "
+                        + "AND d.trang_thai = N'ĐÃ_XÁC_NHẬN' "
+                        + "AND d.hdv_xac_nhan_ket_thuc_luc IS NOT NULL "
+                        + "AND d.khach_xac_nhan_ket_thuc_luc IS NULL "
+                        + "AND NOT EXISTS (SELECT 1 FROM [Khiếu_Nại] k WHERE k.ma_don = d.ma_don AND k.trang_thai IN (N'CHỜ_XỬ_LÝ', N'CHỜ_BỔ_SUNG'))";
+        try (Connection conn = DBContext.getConnection();
+             PreparedStatement ps = conn.prepareStatement(checkSql)) {
+            ps.setInt(1, bookingId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    settleBookingInternal(conn, bookingId, "Tự động tất toán cho HDV sau 1 ngày khách không xác nhận", "TXN-AUTO-PAYOUT-");
+                    return true;
                 }
             }
         } catch (Exception e) {

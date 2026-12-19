@@ -127,9 +127,31 @@ class GuidiaStore {
                   };
                 }
               }
+              const customerCompleted = Boolean(t.customerCompleted || t.customerConfirmed);
+              const guideCompleted = Boolean(t.guideCompleted || t.guideConfirmed);
+              const isDisputed = Boolean(t.isDisputed || t.status === 'disputed' || t.dbStatus === 'DISPUTED' || t.dbStatus === 'ĐANG_KHIẾU_NẠI');
+              const guideCompletedAtMs = t.guideCompletedAtMs || this.parseDateTimeMs(t.guideCompletedAt) || 0;
+              let status = t.status;
+              let autoReleaseDeadlineMs = t.autoReleaseDeadlineMs;
+              if (guideCompleted && !customerCompleted && !isDisputed && status !== 'finished_paid' && status !== 'cancelled_refunded') {
+                status = 'completed_pending_payout';
+                if (!autoReleaseDeadlineMs && guideCompletedAtMs > 0) {
+                  autoReleaseDeadlineMs = guideCompletedAtMs + 24 * 3600 * 1000;
+                }
+              } else if (customerCompleted && !guideCompleted && status === 'completed_pending_payout') {
+                status = 'ongoing';
+                autoReleaseDeadlineMs = null;
+              }
               return {
                 ...t,
+                status,
                 review: rev,
+                customerConfirmed: customerCompleted,
+                guideConfirmed: guideCompleted,
+                customerCompleted,
+                guideCompleted,
+                guideCompletedAtMs: guideCompletedAtMs || undefined,
+                autoReleaseDeadlineMs: autoReleaseDeadlineMs || undefined,
                 startDate: t.startDate || '2026-11-20',
                 startTime: t.startTime || '08:00',
                 endDate: t.endDate || t.startDate || '2026-11-20',
@@ -138,7 +160,7 @@ class GuidiaStore {
                 groupSize: gCount,
                 number_of_guests: gCount,
                 duration: t.duration || '1 ngày',
-                isDisputed: Boolean(t.isDisputed || t.status === 'disputed' || t.dbStatus === 'DISPUTED')
+                isDisputed
               };
             });
             localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify(formattedTrips));
@@ -448,12 +470,19 @@ class GuidiaStore {
         (d.bookingCode && d.bookingCode === t.id)
       );
 
+      const customerCompleted = Boolean(t.customerCompleted || t.customerConfirmed);
+      const guideCompleted = Boolean(t.guideCompleted || t.guideConfirmed);
       let status = t.status;
-      if (t.dbStatus === 'ĐÃ_XÁC_NHẬN' || t.dbStatus === 'CONFIRMED' || t.status === 'CONFIRMED') status = 'confirmed_upcoming';
+      if (t.dbStatus === 'ĐÃ_XÁC_NHẬN' || t.dbStatus === 'CONFIRMED' || t.status === 'CONFIRMED') {
+        status = (guideCompleted && !customerCompleted) ? 'completed_pending_payout' : (t.isOngoing ? 'ongoing' : 'confirmed_upcoming');
+      }
       else if (t.dbStatus === 'ĐÃ_HOÀN_THÀNH' || t.dbStatus === 'COMPLETED' || t.status === 'COMPLETED') status = 'finished_paid';
       else if (t.dbStatus === 'ĐÃ_HỦY' || t.dbStatus === 'CANCELLED' || t.status === 'CANCELLED') status = 'cancelled_refunded';
       else if (t.dbStatus === 'ĐANG_KHIẾU_NẠI' || t.dbStatus === 'DISPUTED' || t.status === 'DISPUTED' || t.isDisputed) status = 'disputed';
       else if (t.dbStatus === 'CHỜ_XÁC_NHẬN' || t.dbStatus === 'PENDING' || t.status === 'PENDING') status = 'pending_guide';
+      if (customerCompleted && !guideCompleted && status === 'completed_pending_payout') {
+        status = 'ongoing';
+      }
       let paymentStatus = t.paymentStatus;
       let isDisputed = Boolean(t.isDisputed || status === 'disputed' || t.dbStatus === 'DISPUTED' || t.dbStatus === 'ĐANG_KHIẾU_NẠI');
       let cancelReason = t.cancelReason;
@@ -487,6 +516,10 @@ class GuidiaStore {
         paymentStatus,
         isDisputed,
         cancelReason,
+        customerConfirmed: customerCompleted,
+        guideConfirmed: guideCompleted,
+        customerCompleted,
+        guideCompleted,
         startDate: t.startDate || '2026-11-20',
         startTime: t.startTime || '08:00',
         endDate: t.endDate || t.startDate || '2026-11-20',
@@ -518,12 +551,7 @@ class GuidiaStore {
     return JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS) || '[]');
   }
 
-  parseMessageTime(msg) {
-    if (!msg) return 0;
-    if (typeof msg.createdAt === 'number' && !isNaN(msg.createdAt) && msg.createdAt > 0) {
-      return msg.createdAt;
-    }
-    const raw = msg.createdAt || msg.timestamp;
+  parseDateTimeMs(raw) {
     if (typeof raw === 'number' && !isNaN(raw) && raw > 0) {
       return raw;
     }
@@ -572,6 +600,17 @@ class GuidiaStore {
       const parsed = Date.parse(trimmed);
       if (!isNaN(parsed)) return parsed;
     }
+    return 0;
+  }
+
+  parseMessageTime(msg) {
+    if (!msg) return 0;
+    if (typeof msg.createdAt === 'number' && !isNaN(msg.createdAt) && msg.createdAt > 0) {
+      return msg.createdAt;
+    }
+    const raw = msg.createdAt || msg.timestamp;
+    const parsedTime = this.parseDateTimeMs(raw);
+    if (parsedTime > 0) return parsedTime;
 
     // Fallback: nếu id dạng msg_1794062333000
     if (msg.id && typeof msg.id === 'string') {
@@ -1667,19 +1706,32 @@ class GuidiaStore {
         }
       }
 
-      // 2. UC07 Luồng phụ A3: KDL không xác nhận sau 1 ngày (24h) kể từ khi HDV xác nhận -> Tự động tất toán cho HDV
-      if (trip.status === 'completed_pending_payout') {
+      // 2. UC07 Luồng phụ A3: Chỉ tự động tất toán sau 1 ngày (24h) kể từ khi HDV xác nhận NẾU khách hàng KHÔNG xác nhận.
+      // Nếu khách hàng ĐÃ xác nhận trước mà HDV chưa xác nhận thì KHÔNG tự động tất toán (phải đợi HDV xác nhận).
+      const guideDone = Boolean(trip.guideCompleted || trip.guideConfirmed);
+      const custDone = Boolean(trip.customerCompleted || trip.customerConfirmed);
+      if (custDone && !guideDone && trip.status === 'completed_pending_payout') {
+        trip.status = 'ongoing';
+        delete trip.autoReleaseDeadlineMs;
+        delete trip.autoReleaseDeadline;
+        modified = true;
+      }
+
+      if (guideDone && !custDone && !trip.isDisputed
+          && trip.status !== 'finished_paid' && trip.status !== 'cancelled_refunded' && trip.status !== 'disputed'
+          && trip.dbStatus !== 'ĐÃ_HOÀN_THÀNH' && trip.dbStatus !== 'ĐANG_KHIẾU_NẠI') {
         let deadline = trip.autoReleaseDeadlineMs;
-        if (!deadline && trip.guideCompletedAt) {
-          const completedParsed = Date.parse(trip.guideCompletedAt.replace(' ', 'T'));
-          if (!isNaN(completedParsed)) {
-            deadline = completedParsed + 24 * 3600 * 1000;
+        if (!deadline) {
+          const gAtMs = trip.guideCompletedAtMs || this.parseDateTimeMs(trip.guideCompletedAt);
+          if (gAtMs > 0) {
+            deadline = gAtMs + 24 * 3600 * 1000;
             trip.autoReleaseDeadlineMs = deadline;
             modified = true;
           }
         }
         if (deadline && now >= deadline) {
           trip.status = 'finished_paid';
+          trip.dbStatus = 'ĐÃ_HOÀN_THÀNH';
           trip.paymentStatus = 'paid_to_guide';
           trip.autoReleased = true;
           trip.completedAt = new Date().toLocaleString('vi-VN');
@@ -1705,7 +1757,7 @@ class GuidiaStore {
               id: 'TXN-PAYOUT-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
               tripId: trip.id,
               type: 'payout',
-              title: `Tự động tất toán thù lao ${trip.id} cho HDV sau 24h khách không khiếu nại (A3 - UC07)`,
+              title: `Tự động tất toán thù lao ${trip.id} cho HDV sau 1 ngày khách không xác nhận (A3 - UC07)`,
               amount: trip.guidePayout || Math.round((trip.totalAmount || 0) * 0.9),
               gatewayRef: 'AUTO_PAYOUT_' + Math.floor(100000 + Math.random() * 900000),
               gatewayStatus: 'success',
@@ -1715,6 +1767,11 @@ class GuidiaStore {
             });
             localStorage.setItem('guidia_transactions_v2', JSON.stringify(txns));
           } catch (e) { }
+
+          this.syncDatabaseAction('auto_settle_trip', {
+            tripId: trip.dbBookingId || trip.dbTripId || trip.id,
+            bookingId: trip.dbBookingId || trip.dbTripId || trip.id
+          });
         }
       }
     });
@@ -1773,14 +1830,16 @@ class GuidiaStore {
     };
   }
 
-  // Luồng phụ A3 - UC07: Tự động tất toán sau 1 ngày nếu KDL không xác nhận
+  // Luồng phụ A3 - UC07: Tự động tất toán sau 1 ngày nếu HDV đã xác nhận và KDL không xác nhận
   autoReleasePayout(tripId) {
     const trips = this.getTrips();
     const trip = trips.find(t => t.id === tripId);
-    if (!trip || trip.status !== 'completed_pending_payout') {
-      return { success: false, message: 'Chuyến đi không ở trạng thái chờ tất toán' };
+    const guideDone = Boolean(trip && (trip.guideCompleted || trip.guideConfirmed));
+    const custDone = Boolean(trip && (trip.customerCompleted || trip.customerConfirmed));
+    if (!trip || !guideDone || custDone || trip.isDisputed || trip.status === 'finished_paid') {
+      return { success: false, message: 'Chỉ tự động tất toán sau 1 ngày khi HDV đã xác nhận kết thúc và khách hàng chưa xác nhận!' };
     }
-    this.payoutTrip(trip);
+    this.payoutTrip(trip, 'auto_settle_trip');
     localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify(trips));
     return {
       success: true,
@@ -1809,6 +1868,51 @@ class GuidiaStore {
     };
   }
 
+  customerConfirmComplete(tripId) {
+    const trips = this.getTrips();
+    const trip = trips.find(t => t.id === tripId || (t.dbBookingId && String(t.dbBookingId) === String(tripId)));
+    if (!trip) return { success: false, message: 'Không tìm thấy chuyến đi' };
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    const sDate = String(trip.startDate || '').substring(0, 10).trim();
+    if (sDate && sDate > todayStr) {
+      return {
+        success: false,
+        message: 'Chuyến đi chưa diễn ra! Ngày khởi hành là ' + trip.startDate + ' (hôm nay mới là ' + todayStr.split('-').reverse().join('/') + '). Bạn chỉ có thể xác nhận kết thúc sau khi chuyến đi đã bắt đầu!'
+      };
+    }
+
+    trip.customerCompleted = true;
+    trip.customerConfirmed = true;
+    trip.customerCompletedAt = new Date().toLocaleString('vi-VN');
+    trip.customerCompletedAtMs = Date.now();
+
+    if (trip.guideCompleted || trip.guideConfirmed) {
+      this.payoutTrip(trip, 'confirm_end_trip', 'customer');
+      localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify(trips));
+      return {
+        success: true,
+        bothConfirmed: true,
+        message: 'Cả hai bên đã xác nhận hoàn thành! Tiền tour đã được tất toán cho HDV sau khi khấu trừ 10% phí sàn.'
+      };
+    } else {
+      trip.status = 'ongoing';
+      delete trip.autoReleaseDeadlineMs;
+      delete trip.autoReleaseDeadline;
+      localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify(trips));
+      this.syncDatabaseAction('confirm_end_trip', {
+        tripId: trip.dbBookingId || trip.dbTripId || trip.id,
+        bookingId: trip.dbBookingId || trip.dbTripId || trip.id,
+        role: 'customer'
+      });
+      return {
+        success: true,
+        bothConfirmed: false,
+        message: 'Bạn đã xác nhận kết thúc tour! Hệ thống sẽ tất toán thù lao cho HDV ngay khi Hướng dẫn viên xác nhận kết thúc chuyến đi.'
+      };
+    }
+  }
+
   guideConfirmComplete(tripId) {
     const trips = this.getTrips();
     const trip = trips.find(t => t.id === tripId);
@@ -1824,12 +1928,13 @@ class GuidiaStore {
     }
 
     trip.guideCompleted = true;
+    trip.guideConfirmed = true;
     trip.guideCompletedAt = new Date().toLocaleString('vi-VN');
     const nowMs = Date.now();
     trip.guideCompletedAtMs = nowMs;
-    
-    if (trip.customerCompleted) {
-      this.payoutTrip(trip);
+
+    if (trip.customerCompleted || trip.customerConfirmed) {
+      this.payoutTrip(trip, 'confirm_end_trip', 'guide');
       localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify(trips));
       return {
         success: true,
@@ -1841,17 +1946,23 @@ class GuidiaStore {
       trip.autoReleaseDeadlineMs = deadlineMs;
       trip.autoReleaseDeadline = new Date(deadlineMs).toLocaleString('vi-VN');
       localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify(trips));
+      this.syncDatabaseAction('confirm_end_trip', {
+        tripId: trip.dbBookingId || trip.dbTripId || trip.id,
+        bookingId: trip.dbBookingId || trip.dbTripId || trip.id,
+        role: 'guide'
+      });
       return {
         success: true,
-        message: 'Bạn đã xác nhận kết thúc chuyến đi! Quy định sàn: Sau 1 ngày (24h), nếu khách không khiếu nại, hệ thống sẽ tự động chuyển khoản thù lao trực tiếp vào STK Ngân hàng cho bạn.'
+        message: 'Bạn đã xác nhận kết thúc chuyến đi! Quy định sàn: Nếu khách hàng xác nhận hoặc sau 1 ngày (24h) khách không xác nhận và không khiếu nại, hệ thống sẽ tự động chuyển khoản thù lao trực tiếp vào STK Ngân hàng cho bạn.'
       };
     }
   }
 
   // Tất toán giải ngân thực nhận cho HDV
-  payoutTrip(trip) {
+  payoutTrip(trip, syncAction = 'complete_trip', syncRole = null) {
     if (!trip) return;
     trip.status = 'finished_paid';
+    trip.dbStatus = 'ĐÃ_HOÀN_THÀNH';
     trip.paymentStatus = 'paid_to_guide';
 
     try {
@@ -1910,10 +2021,14 @@ class GuidiaStore {
     }
 
     // Cập nhật hoàn thành tour và giải ngân tất toán vào SQL Server
-    this.syncDatabaseAction('complete_trip', {
+    const syncPayload = {
       tripId: trip.dbBookingId || trip.dbTripId || trip.id,
       bookingId: trip.dbBookingId || trip.dbTripId || trip.id
-    });
+    };
+    if (syncRole) {
+      syncPayload.role = syncRole;
+    }
+    this.syncDatabaseAction(syncAction, syncPayload);
   }
 
   // Hủy chuyến đi ( & )

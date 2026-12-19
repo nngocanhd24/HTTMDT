@@ -40,6 +40,8 @@ public class ApiDataServlet extends HttpServlet {
         if ("/bootstrap".equals(pathInfo) || pathInfo == null || "/".equals(pathInfo)) {
             // Tự động kiểm tra và hủy các đơn quá hạn 24h trong SQL Server
             adminDAO.autoExpirePendingBookings();
+            // Tự động tất toán cho các đơn HDV đã xác nhận kết thúc quá 1 ngày mà khách không xác nhận
+            adminDAO.autoSettleGuideConfirmedBookings();
 
             List<Map<String, Object>> allUsers = adminDAO.getAllUsersWithProfiles();
             List<Map<String, Object>> allGuides = new ArrayList<>();
@@ -151,6 +153,13 @@ public class ApiDataServlet extends HttpServlet {
                     if (role == null || role.trim().isEmpty()) role = "guide";
                     success = adminDAO.confirmEndTrip(bookingId, role);
                     message = success ? "Đã xác nhận kết thúc tour trong CSDL!" : "Cập nhật thất bại";
+
+                } else if ("auto_settle_trip".equalsIgnoreCase(actionType)) {
+                    String bIdStr = request.getParameter("bookingId");
+                    if (bIdStr == null || bIdStr.trim().isEmpty()) bIdStr = request.getParameter("tripId");
+                    int bookingId = resolveBookingId(bIdStr);
+                    success = adminDAO.autoSettleBookingIfGuideOnly(bookingId);
+                    message = success ? "Đã tự động tất toán tour sau 1 ngày khách không xác nhận!" : "Không đủ điều kiện tự động tất toán";
 
                 } else if ("submit_review".equalsIgnoreCase(actionType)) {
                     String bIdStr = request.getParameter("bookingId");

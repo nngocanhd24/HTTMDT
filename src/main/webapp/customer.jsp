@@ -1791,7 +1791,7 @@
         // Badge active upcoming trips (Các chuyến đã xác nhận hoặc đang đi - UC07)
         const activeTrips = trips.filter(t => {
           const st = (t.status || t.dbStatus || '').toLowerCase().trim();
-          return (st === 'confirmed_upcoming' || st === 'confirmed' || st === 'đã_xác_nhận' || st === 'ongoing' || st === 'in_progress' || st === 'đang_đi');
+          return (st === 'confirmed_upcoming' || st === 'confirmed' || st === 'đã_xác_nhận' || st === 'ongoing' || st === 'in_progress' || st === 'đang_đi' || st === 'completed_pending_payout');
         });
         const bTrips = document.getElementById('badgeActiveTrips');
         if (bTrips) {
@@ -2643,14 +2643,14 @@
               subNotice = `
                 <div style="margin-top:5px; font-size:0.8rem; background:#fef3c7; border:1px solid #fcd34d; padding:4px 8px; border-radius:6px; color:#92400e; display:inline-flex; align-items:center; gap:4px;">
                   <i data-lucide="bell" style="width:13px; height:13px;"></i>
-                  <span>HDV đã xác nhận kết thúc! Vui lòng chọn <strong>Xác Nhận Kết Thúc Chuyến Đi</strong> bên dưới.</span>
+                  <span>HDV đã xác nhận kết thúc! Vui lòng chọn <strong>Xác Nhận Kết Thúc Chuyến Đi</strong> bên dưới (hoặc tự động tất toán sau 1 ngày nếu bạn không xác nhận).</span>
                 </div>
               `;
             } else if (isConfirmedByMe && !t.guideCompleted) {
               subNotice = `
                 <div style="margin-top:5px; font-size:0.8rem; background:#e0f2fe; border:1px solid #7dd3fc; padding:4px 8px; border-radius:6px; color:#0369a1; display:inline-flex; align-items:center; gap:4px;">
                   <i data-lucide="clock" style="width:13px; height:13px;"></i>
-                  <span>Bạn đã xác nhận kết thúc. Đang đợi HDV xác nhận đối ứng.</span>
+                  <span>Bạn đã xác nhận kết thúc. Đang đợi HDV xác nhận kết thúc để tất toán.</span>
                 </div>
               `;
             } else {
@@ -2814,48 +2814,10 @@
       // Xử lý xác nhận kết thúc chuyến đi & tất toán (UC07)
       function handleCustomerConfirmEndTrip(tripId) {
         const store = window.guidiaStore;
-        const trips = store.getTrips();
-        const trip = trips.find(t => t.id === tripId);
-        if (!trip) return;
+        const res = store.customerConfirmComplete(tripId);
+        if (!res) return;
 
-        const todayStr = new Date().toISOString().split('T')[0];
-        const sDate = String(trip.startDate || '').substring(0, 10).trim();
-        if (sDate && sDate > todayStr) {
-          showToast('Chuyến đi chưa diễn ra! Ngày khởi hành là ' + trip.startDate + ' (hôm nay mới là ' + todayStr.split('-').reverse().join('/') + '). Bạn chỉ có thể xác nhận kết thúc sau khi chuyến đi đã bắt đầu!', 'warning');
-          return;
-        }
-
-        trip.customerCompleted = true;
-        trip.customerCompletedAt = new Date().toLocaleString('vi-VN');
-
-        // Đồng bộ trực tiếp xác nhận kết thúc tour vào SQL Server (UC07)
-        store.syncDatabaseAction('confirm_end_trip', {
-          tripId: trip.dbBookingId || trip.id,
-          bookingId: trip.dbBookingId || trip.id,
-          role: 'customer'
-        });
-
-        // Kiểm tra nếu HDV cũng đã xác nhận -> Tất toán hoàn thành
-        if (trip.guideCompleted) {
-          trip.status = 'finished_paid';
-          trip.paymentStatus = 'paid_to_guide';
-
-          // Cộng doanh thu cho HDV
-          const guides = store.getGuides();
-          const guide = guides.find(g => String(g.id) === String(trip.guideId));
-          if (guide && guide.balance) {
-            guide.balance.escrow = Math.max(0, (guide.balance.escrow || 0) - trip.totalAmount);
-            guide.balance.available = (guide.balance.available || 0) + (trip.guidePayout || Math.round(trip.totalAmount * 0.9));
-            localStorage.setItem('guidia_guides_v2', JSON.stringify(guides));
-          }
-
-          localStorage.setItem('guidia_trips_v2', JSON.stringify(trips));
-          showToast('Cả hai bên đã xác nhận hoàn thành! Tiền tour đã được tất toán cho HDV sau khi khấu trừ 10% phí sàn.', 'success');
-        } else {
-          trip.status = 'completed_pending_payout';
-          localStorage.setItem('guidia_trips_v2', JSON.stringify(trips));
-          showToast('Bạn đã xác nhận kết thúc tour! Đang chờ đối tác Hướng dẫn viên xác nhận để hoàn tất thủ tục tất toán (hoặc tự động sau 1 ngày).', 'info');
-        }
+        showToast(res.message, res.success ? (res.bothConfirmed ? 'success' : 'info') : 'warning');
 
         renderCustomerTripsTab();
         renderCustomerReviewsTab();
