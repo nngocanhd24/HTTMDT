@@ -497,8 +497,61 @@
             </form>
           </div>
 
-          <!-- KHỐI QUY TRÌNH KÝ QUỸ ESCROW & QUY ĐỊNH HOÀN TIỀN -->
+          <!-- KHỐI BÊN PHẢI: THÔNG TIN HDV ĐANG CHỌN + QUY TRÌNH KÝ QUỸ ESCROW -->
           <div class="cst-55">
+            <!-- Ô nhỏ hiển thị thông tin cơ bản của HDV đang chọn -->
+            <div class="card-table-wrapper" id="bkGuidePreviewCard"
+              style="padding:18px; border:1px solid #a7f3d0; background:linear-gradient(135deg, #ffffff 0%, #f0fdf4 100%);">
+              <div
+                style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid #d1fae5; padding-bottom:10px; margin-bottom:12px;">
+                <h4
+                  style="font-size:0.96rem; color:#065f46; font-weight:700; margin:0; display:flex; align-items:center; gap:8px;">
+                  <i data-lucide="user-check" class="cst-35"></i>
+                  Thông Tin Hướng Dẫn Viên
+                </h4>
+                <span id="bkPreviewRating"
+                  style="font-size:0.78rem; font-weight:700; color:#b45309; background:#fef3c7; border:1px solid #fde68a; padding:2px 8px; border-radius:999px;">
+                  ★ 5.0
+                </span>
+              </div>
+
+              <div style="display:flex; align-items:center; gap:14px;">
+                <img id="bkPreviewAvatar"
+                  src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500"
+                  alt="Ảnh đại diện HDV"
+                  onerror="this.src='https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500'"
+                  style="width:64px; height:64px; border-radius:50%; object-fit:cover; border:2px solid #10b981; flex-shrink:0; background:#ecfdf5;">
+                <div style="min-width:0; flex:1;">
+                  <div id="bkPreviewName"
+                    style="font-size:1rem; font-weight:700; color:#0f172a; margin-bottom:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                    Chưa chọn hướng dẫn viên
+                  </div>
+                  <div id="bkPreviewCity"
+                    style="font-size:0.8rem; color:#047857; font-weight:600; display:flex; align-items:center; gap:4px;">
+                    <i data-lucide="map-pin" style="width:13px; height:13px;"></i>
+                    <span>Việt Nam</span>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                style="margin-top:12px; padding-top:10px; border-top:1px dashed #cbd5e1; display:flex; flex-direction:column; gap:6px; font-size:0.82rem; color:#334155;">
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <i data-lucide="phone" style="width:14px; height:14px; color:#059669; flex-shrink:0;"></i>
+                  <span>SĐT: <strong id="bkPreviewPhone">---</strong></span>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                  <i data-lucide="mail" style="width:14px; height:14px; color:#059669; flex-shrink:0;"></i>
+                  <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Email: <strong
+                      id="bkPreviewEmail">---</strong></span>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <i data-lucide="banknote" style="width:14px; height:14px; color:#059669; flex-shrink:0;"></i>
+                  <span>Giá tham khảo: <strong id="bkPreviewPrice">---</strong></span>
+                </div>
+              </div>
+            </div>
+
             <div class="card-table-wrapper cst-56">
               <h4 class="cst-57">
                 <i data-lucide="shield-check" class="cst-35"></i>
@@ -2073,6 +2126,53 @@
       // =========================================================================
       // TAB 2: QUẢN LÝ YÊU CẦU ĐẶT LỊCH (UC06 + UC16)
       // =========================================================================
+      function renderBookingGuidePreview(guide) {
+        const avatarEl = document.getElementById('bkPreviewAvatar');
+        const nameEl = document.getElementById('bkPreviewName');
+        const cityEl = document.getElementById('bkPreviewCity');
+        const phoneEl = document.getElementById('bkPreviewPhone');
+        const emailEl = document.getElementById('bkPreviewEmail');
+        const priceEl = document.getElementById('bkPreviewPrice');
+        const ratingEl = document.getElementById('bkPreviewRating');
+        if (!nameEl) return;
+
+        const defaultAvatar = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500';
+        if (!guide) {
+          if (avatarEl) avatarEl.src = defaultAvatar;
+          nameEl.textContent = 'Chưa chọn hướng dẫn viên';
+          if (cityEl) {
+            const span = cityEl.querySelector('span');
+            if (span) span.textContent = 'Việt Nam';
+          }
+          if (phoneEl) phoneEl.textContent = '---';
+          if (emailEl) emailEl.textContent = '---';
+          if (priceEl) priceEl.textContent = '---';
+          if (ratingEl) ratingEl.textContent = '★ 5.0';
+          return;
+        }
+
+        if (avatarEl) {
+          avatarEl.src = guide.avatar || guide.avatarUrl || defaultAvatar;
+          avatarEl.alt = guide.name || guide.fullName || 'Ảnh đại diện HDV';
+        }
+        nameEl.textContent = guide.name || guide.fullName || 'Hướng dẫn viên';
+        if (cityEl) {
+          const span = cityEl.querySelector('span');
+          if (span) span.textContent = guide.city || guide.region || 'Việt Nam';
+        }
+        if (phoneEl) phoneEl.textContent = guide.phone || 'Đang cập nhật';
+        if (emailEl) emailEl.textContent = guide.email || 'Đang cập nhật';
+        if (priceEl) {
+          const daily = Number(guide.dailyPrice || guide.price || 1500000).toLocaleString('vi-VN') + '₫/ngày';
+          priceEl.textContent = daily;
+        }
+        if (ratingEl) {
+          const rating = guide.rating ? Number(guide.rating).toFixed(1) : '5.0';
+          const reviews = guide.reviewCount !== undefined ? guide.reviewCount : (guide.reviewsCount || 0);
+          ratingEl.textContent = `★ ${rating} (${reviews} đánh giá)`;
+        }
+      }
+
       function onBookingGuideChanged() {
         const store = window.guidiaStore;
         const guideId = document.getElementById('bkGuideSelect').value;
@@ -2083,6 +2183,7 @@
             locInput.value = guide.city || guide.location || 'Phố cổ & Di sản';
           }
         }
+        renderBookingGuidePreview(guide);
         recalculateBookingCost();
       }
 
@@ -2369,7 +2470,10 @@
           const eDate = document.getElementById('bkEndDate');
           if (sDate && !sDate.value) sDate.value = dateStr;
           if (eDate && !eDate.value) eDate.value = dateStr;
-          recalculateBookingCost();
+          onBookingGuideChanged();
+        } else if (guideSelect && guideSelect.value) {
+          const selectedGuide = store.getGuides().find(g => String(g.id) === String(guideSelect.value));
+          renderBookingGuidePreview(selectedGuide);
         }
 
         // Danh sách các yêu cầu đặt lịch của KDL đang chờ duyệt (UC06)
